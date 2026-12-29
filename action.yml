@@ -1,5 +1,5 @@
-name: Postman API Onboarding
-description: 'Full Postman onboarding in one step: workspace bootstrap, repo sync, and optional Insights linking. Part of the Postman API Onboarding suite.'
+name: 'Postman Enterprise Automation: API Onboarding'
+description: 'Workspace bootstrap, repo sync, and optional Insights linking in one step. Part of the Postman Enterprise Automation Suite.'
 author: Postman
 branding:
   icon: send
@@ -36,6 +36,22 @@ inputs:
     description: Collection lifecycle policy (refresh or version). Default refresh ensures tracked collections stay in sync with the spec.
     required: false
     default: refresh
+  collection-update-strategy:
+    description: Collection update strategy (auto or whole). Default whole preserves full collection updates.
+    required: false
+    default: whole
+  folder-strategy:
+    description: Folder organization strategy for generated collections (Paths or Tags). Forwarded to postman-cs/postman-bootstrap-action.
+    required: false
+    default: Paths
+  nested-folder-hierarchy:
+    description: When folder-strategy is Tags, enables nested folder hierarchy for generated collections. Forwarded to postman-cs/postman-bootstrap-action.
+    required: false
+    default: 'false'
+  request-name-source:
+    description: Determines how requests are named in generated collections (Fallback or URL). Forwarded to postman-cs/postman-bootstrap-action.
+    required: false
+    default: Fallback
   spec-sync-mode:
     description: Spec lifecycle policy (update or version).
     required: false
@@ -106,7 +122,7 @@ inputs:
     description: HTTPS URL to the OpenAPI document to bootstrap. Provide either spec-url or spec-path.
     required: false
   spec-path:
-    description: Repo-root-relative path to the local spec file. Used for repo metadata generation and, when spec-url is not provided, as the spec source for bootstrap (read directly from the checked-out workspace).
+    description: Path to the checked-out spec file, relative to working-directory when set, otherwise the repository root. Do not repeat the working-directory prefix. Used for repo metadata and as the bootstrap spec source when spec-url is not provided.
     required: false
   spec-files-json:
     description: >-
@@ -163,7 +179,7 @@ inputs:
     required: false
     default: '{}'
   postman-api-key:
-    description: Postman API key (PMAK). Threaded to the wrapped actions to mint and re-mint the access token and to authenticate the Postman CLI logins (bootstrap spec lint, repo-sync generated-CI collection run). Individually optional; at least one of postman-api-key or postman-access-token is required.
+    description: Postman API key (PMAK). Threaded to the wrapped actions to mint and re-mint the access token and to authenticate the Postman CLI logins (the built-in smoke/contract test run, repo-sync generated-CI collection run). Individually optional; at least one of postman-api-key or postman-access-token is required.
     required: false
   postman-access-token:
     description: Postman access token (x-access-token). Primary credential threaded to the wrapped actions; every Postman asset operation runs through the access-token gateway. Mint it with postman-resolve-service-token-action. Individually optional; at least one of postman-api-key or postman-access-token is required.
@@ -226,7 +242,8 @@ inputs:
     default: support@postman.com
   flow-path:
     description: |
-      Optional repo-root-relative path to the smoke flow.yaml manifest,
+      Optional path to the smoke flow.yaml manifest, relative to working-directory
+      when set, otherwise the repository root,
       defaulting to postman/flow.yaml inside the wrapped action. When set, the
       composite chains postman-cs/postman-smoke-flow-action before repo sync:
       a manifest at the effective path drives a curated reshape of the
@@ -256,6 +273,16 @@ inputs:
       manifests. Defaults to false.
     required: false
     default: 'false'
+  flow-derive-scope:
+    description: |
+      Scope for smoke flows derived under flow-mode auto. full (default)
+      chains create -> list -> read -> update from create-response
+      identifiers. read-only derives GET operations only and feeds item-path
+      identifiers from the first item of the owning resource's list
+      response, so no POST, PUT, PATCH, or DELETE is sent. Forwarded to
+      postman-cs/postman-smoke-flow-action; ignored for curated manifests.
+    required: false
+    default: 'full'
   persist-derived-flow:
     description: |
       Whether a freshly derived smoke flow is written to the effective flow
@@ -447,6 +474,9 @@ runs:
         ]);
         const nestedPrEvents = new Set(['workflow_run', 'check_run', 'check_suite']);
         const trustedNonPrEvents = new Set(['push', 'schedule', 'workflow_dispatch']);
+        // A published release is trusted like a push of its tag: same repository,
+        // non-draft, and GITHUB_REF must be that release's tag. Other activities fail closed.
+        const trustedReleaseActions = new Set(['published', 'released', 'prereleased']);
 
         const strategy = clean(process.env.BRANCH_STRATEGY) || 'legacy';
         if (!['legacy', 'publish-gate', 'preview'].includes(strategy)) throw new Error('CONTRACT_BRANCH_STRATEGY_INVALID: expected legacy, publish-gate, or preview');
@@ -514,6 +544,22 @@ runs:
             sameRepository = true;
             headBranch = rawRef?.startsWith('refs/heads/') ? rawRef.slice(11) : undefined;
             eventReason = `trusted non-PR event ${eventName}`;
+          }
+        } else if (eventName === 'release') {
+          const releaseAction = clean(event.action);
+          const releaseTag = clean(event.release?.tag_name);
+          if (isPrContext) {
+            eventReason = 'event release unexpectedly carries pull-request metadata';
+          } else if (!releaseAction || !trustedReleaseActions.has(releaseAction)) {
+            eventReason = `release activity ${releaseAction ?? 'missing'} is not credential-eligible`;
+          } else if (event.release?.draft === true) {
+            eventReason = 'draft release is not credential-eligible';
+          } else if (!releaseTag || rawRef !== `refs/tags/${releaseTag}`) {
+            eventReason = 'release tag does not match GITHUB_REF; release is not credential-eligible';
+          } else {
+            eventEligible = true;
+            sameRepository = true;
+            eventReason = `trusted release event (${releaseAction})`;
           }
         } else if (directPrEvents.has(eventName)) {
           isPrContext = true;
@@ -642,6 +688,7 @@ runs:
         POSTMAN_REGION: ${{ inputs.postman-region }}
         POSTMAN_STACK: ${{ inputs.postman-stack }}
         WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        COLLECTION_UPDATE_STRATEGY: ${{ inputs.collection-update-strategy }}
         SPEC_PATH: ${{ inputs.spec-path }}
         CREDENTIAL_PREFLIGHT: ${{ inputs.credential-preflight }}
         REPO_WRITE_MODE: ${{ inputs.repo-write-mode }}
@@ -697,6 +744,13 @@ runs:
             exit 1
             ;;
         esac
+        case "$COLLECTION_UPDATE_STRATEGY" in
+          auto|whole) ;;
+          *)
+            echo "::error::Attempted collection-update-strategy validation failed: the provided value is unsupported. Accepted values: auto, whole. Set the collection-update-strategy input to one of those values."
+            exit 1
+            ;;
+        esac
         if [ "$BRANCH_TIER" != "gated" ] && [ -z "$POSTMAN_API_KEY" ] && [ -z "$POSTMAN_ACCESS_TOKEN" ]; then
           echo "::error::Attempted onboarding credential validation failed: neither postman-api-key nor postman-access-token was supplied. Provide one of those inputs and rerun."
           exit 1
@@ -715,7 +769,7 @@ runs:
     - id: bootstrap
       name: Bootstrap Postman Assets
       if: ${{ steps.branch_decision.outputs.tier != 'gated' }}
-      uses: postman-cs/postman-bootstrap-action@v2.21.10
+      uses: postman-cs/postman-bootstrap-action@v2.23.6
       env:
         POSTMAN_TEAM_ID: ${{ inputs.postman-team-id }}
         POSTMAN_BRANCH_DECISION: ${{ steps.branch_decision.outputs.branch-decision }}
@@ -735,6 +789,10 @@ runs:
         onboarding-scope: ${{ inputs.onboarding-scope }}
         sync-examples: ${{ inputs.sync-examples }}
         collection-sync-mode: ${{ inputs.collection-sync-mode }}
+        collection-update-strategy: ${{ inputs.collection-update-strategy }}
+        folder-strategy: ${{ inputs.folder-strategy }}
+        nested-folder-hierarchy: ${{ inputs.nested-folder-hierarchy }}
+        request-name-source: ${{ inputs.request-name-source }}
         spec-sync-mode: ${{ inputs.spec-sync-mode }}
         release-label: ${{ inputs.release-label }}
         domain: ${{ inputs.domain }}
@@ -774,7 +832,7 @@ runs:
     - id: smoke_flow
       name: Apply Smoke flow
       if: ${{ inputs.onboarding-scope == 'full' && (inputs.flow-path != '' || inputs.flow-mode != '') && steps.branch_decision.outputs.tier != 'gated' }}
-      uses: postman-cs/postman-smoke-flow-action@v3.7.4
+      uses: postman-cs/postman-smoke-flow-action@v3.8.2
       env:
         POSTMAN_TEAM_ID: ${{ inputs.postman-team-id }}
         POSTMAN_BRANCH_DECISION: ${{ steps.branch_decision.outputs.branch-decision }}
@@ -787,6 +845,7 @@ runs:
         flow-path: ${{ inputs.flow-path }}
         flow-mode: ${{ inputs.flow-mode == '' && 'auto' || inputs.flow-mode }}
         flow-allow-delete: ${{ inputs.flow-allow-delete }}
+        flow-derive-scope: ${{ inputs.flow-derive-scope }}
         persist-derived-flow: ${{ inputs.persist-derived-flow }}
         spec-path: ${{ inputs.spec-path }}
         postman-api-key: ${{ steps.branch_decision.outputs.tier != 'gated' && inputs.postman-api-key || '' }}
@@ -799,7 +858,7 @@ runs:
     - id: repo_sync
       name: Sync Repository and Workspace
       if: ${{ steps.branch_decision.outputs.tier != 'gated' }}
-      uses: postman-cs/postman-repo-sync-action@v2.10.9
+      uses: postman-cs/postman-repo-sync-action@v3.0.3
       env:
         POSTMAN_TEAM_ID: ${{ inputs.postman-team-id }}
         POSTMAN_BRANCH_DECISION: ${{ steps.branch_decision.outputs.branch-decision }}
@@ -997,7 +1056,7 @@ runs:
     - id: insights_onboarding
       if: inputs.onboarding-scope == 'full' && inputs.enable-insights == 'true' && steps.branch_decision.outputs.tier != 'gated'
       name: Onboard Postman Insights
-      uses: postman-cs/postman-insights-onboarding-action@v2.5.2
+      uses: postman-cs/postman-insights-onboarding-action@v2.5.5
       env:
         POSTMAN_TEAM_ID: ${{ inputs.postman-team-id }}
         POSTMAN_BRANCH_DECISION: ${{ steps.branch_decision.outputs.branch-decision }}

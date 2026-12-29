@@ -66,8 +66,12 @@ The v3 composite exposes `branch-strategy`, `canonical-branch`, `channels`, and
 `preview-ttl`, resolves one credential-free `POSTMAN_BRANCH_DECISION` before
 any secret-bearing step, and surfaces `sync-status` and `spec-version-url`.
 Direct and nested PR-derived events are credential-eligible only after positive
-same-repository ID and name proof. Unknown, malformed, fork, and unsupported
-events fail closed under every strategy, including legacy. Every gated-path
+same-repository ID and name proof. Trusted non-PR events are `push`, `schedule`,
+`workflow_dispatch`, and `release` limited to the `published`, `released`, and
+`prereleased` activities of a non-draft release whose tag equals `GITHUB_REF`;
+a qualifying release is decided exactly like a push of that tag. Unknown,
+malformed, fork, and unsupported events, including every other release
+activity, fail closed under every strategy, including legacy. Every gated-path
 child and secret-bearing step is skipped. There are no public migration knobs.
 
 The branch-aware v3 contract and bottom-up v3 child releases are shipped. This
@@ -80,10 +84,10 @@ rewrite an immutable tag or force-push.
 
 The composite action currently depends on:
 
-- `postman-cs/postman-bootstrap-action@v2.21.10`
-- `postman-cs/postman-repo-sync-action@v2.10.9`
-- `postman-cs/postman-smoke-flow-action@v3.7.4` when `flow-path` or `flow-mode` is set
-- `postman-cs/postman-insights-onboarding-action@v2.5.2` when Insights is enabled
+- `postman-cs/postman-bootstrap-action@v2.23.6`
+- `postman-cs/postman-repo-sync-action@v3.0.3`
+- `postman-cs/postman-smoke-flow-action@v3.8.2` when `flow-path` or `flow-mode` is set
+- `postman-cs/postman-insights-onboarding-action@v2.5.5` when Insights is enabled
 
 Because these are immutable sibling pins, a consumer who pins `postman-api-onboarding-action` to an immutable tag gets a reproducible lower-level action set at runtime.
 

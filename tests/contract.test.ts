@@ -87,7 +87,7 @@ describe('postman-api-onboarding-action composite contract', () => {
   describe('Phase 1: Documentation & Metadata', () => {
     it('action.yml name matches the marketplace listing title', () => {
       const manifest = loadManifest();
-      expect(manifest.name).toBe('Postman API Onboarding');
+      expect(manifest.name).toBe('Postman Enterprise Automation: API Onboarding');
     });
 
     it('package.json name matches repository name', () => {
@@ -95,10 +95,16 @@ describe('postman-api-onboarding-action composite contract', () => {
       expect(pkg.name).toBe('@postman-cs/onboarding-api');
     });
 
+    it('keeps the Marketplace description within GitHub limits', () => {
+      const manifest = loadManifest();
+      expect(manifest.description.length).toBeGreaterThan(0);
+      expect(manifest.description.length).toBeLessThanOrEqual(125);
+    });
+
     it('description carries the suite suffix, not beta', () => {
       const manifest = loadManifest();
       const pkg = loadPackageJson();
-      expect(manifest.description).toContain('Part of the Postman API Onboarding suite');
+      expect(manifest.description).toContain('Part of the Postman Enterprise Automation Suite');
       expect(manifest.description).not.toContain('beta');
       expect(String(pkg.description)).toContain('Postman API onboarding');
       expect(String(pkg.description)).not.toContain('customer preview');
@@ -230,6 +236,10 @@ describe('postman-api-onboarding-action composite contract', () => {
         'onboarding-scope',
         'sync-examples',
         'collection-sync-mode',
+        'collection-update-strategy',
+        'folder-strategy',
+        'nested-folder-hierarchy',
+        'request-name-source',
         'spec-sync-mode',
         'release-label',
         'monitor-id',
@@ -284,6 +294,7 @@ describe('postman-api-onboarding-action composite contract', () => {
         'flow-path',
         'flow-mode',
         'flow-allow-delete',
+        'flow-derive-scope',
         'persist-derived-flow',
         'enable-insights',
         'skip-built-in-tests',
@@ -409,6 +420,50 @@ describe('postman-api-onboarding-action composite contract', () => {
       );
     });
 
+    it('defaults collection-update-strategy to whole, accepts auto or whole, and forwards it to bootstrap', () => {
+      const manifest = loadManifest();
+      const validation = manifest.runs.steps.find((step) => step.id === 'validate_postman_stack');
+      const bootstrap = manifest.runs.steps.find((step) => step.id === 'bootstrap');
+      const strategyCase = validation?.run?.match(
+        /case "\$COLLECTION_UPDATE_STRATEGY" in[\s\S]*?esac/
+      )?.[0];
+
+      expect(manifest.inputs['collection-update-strategy']).toMatchObject({
+        required: false,
+        default: 'whole'
+      });
+      expect(validation?.env?.COLLECTION_UPDATE_STRATEGY).toBe(
+        '${{ inputs.collection-update-strategy }}'
+      );
+      expect(strategyCase).toContain('auto|whole');
+      expect(bootstrap?.with?.['collection-update-strategy']).toBe(
+        '${{ inputs.collection-update-strategy }}'
+      );
+    });
+
+    it('forwards folder-strategy, nested-folder-hierarchy, and request-name-source to bootstrap with matching defaults', () => {
+      const manifest = loadManifest();
+      const bootstrap = manifest.runs.steps.find((step) => step.id === 'bootstrap');
+
+      expect(manifest.inputs['folder-strategy']).toMatchObject({
+        required: false,
+        default: 'Paths'
+      });
+      expect(manifest.inputs['nested-folder-hierarchy']).toMatchObject({
+        required: false,
+        default: 'false'
+      });
+      expect(manifest.inputs['request-name-source']).toMatchObject({
+        required: false,
+        default: 'Fallback'
+      });
+      expect(bootstrap?.with?.['folder-strategy']).toBe('${{ inputs.folder-strategy }}');
+      expect(bootstrap?.with?.['nested-folder-hierarchy']).toBe(
+        '${{ inputs.nested-folder-hierarchy }}'
+      );
+      expect(bootstrap?.with?.['request-name-source']).toBe('${{ inputs.request-name-source }}');
+    });
+
     it('has the complete expected output set', () => {
       const manifest = loadManifest();
       expect(Object.keys(manifest.outputs)).toEqual([
@@ -466,12 +521,12 @@ describe('postman-api-onboarding-action composite contract', () => {
       const insightsStep = steps.find((step) => step.id === 'insights_onboarding');
 
       expect(validateStep?.shell).toBe('bash');
-      expect(bootstrapStep?.uses).toBe('postman-cs/postman-bootstrap-action@v2.21.10');
-      expect(repoSyncStep?.uses).toBe('postman-cs/postman-repo-sync-action@v2.10.9');
+      expect(bootstrapStep?.uses).toBe('postman-cs/postman-bootstrap-action@v2.23.6');
+      expect(repoSyncStep?.uses).toBe('postman-cs/postman-repo-sync-action@v3.0.3');
       expect(junitStep?.shell).toBe('bash');
       expect(uploadStep?.uses).toBe('actions/upload-artifact@v7.0.1');
-      expect(smokeFlowStep?.uses).toBe('postman-cs/postman-smoke-flow-action@v3.7.4');
-      expect(insightsStep?.uses).toBe('postman-cs/postman-insights-onboarding-action@v2.5.2');
+      expect(smokeFlowStep?.uses).toBe('postman-cs/postman-smoke-flow-action@v3.8.2');
+      expect(insightsStep?.uses).toBe('postman-cs/postman-insights-onboarding-action@v2.5.5');
       for (const step of [bootstrapStep, repoSyncStep, smokeFlowStep, insightsStep]) {
         expect(step?.uses).not.toMatch(/@(main|v0)$/);
       }
@@ -591,6 +646,8 @@ describe('postman-api-onboarding-action composite contract', () => {
       expect(smokeFlow?.with?.['flow-allow-delete']).toBe('${{ inputs.flow-allow-delete }}');
       expect(manifest.inputs['flow-mode']?.default).toBe('');
       expect(manifest.inputs['flow-allow-delete']?.default).toBe('false');
+      expect(smokeFlow?.with?.['flow-derive-scope']).toBe('${{ inputs.flow-derive-scope }}');
+      expect(manifest.inputs['flow-derive-scope']?.default).toBe('full');
       expect(smokeFlow?.with?.['workspace-id']).toBe('${{ steps.bootstrap.outputs.workspace-id }}');
       expect(smokeFlow?.with?.['spec-id']).toBe('${{ steps.bootstrap.outputs.spec-id }}');
       expect(smokeFlow?.with?.['smoke-collection-id']).toBe(
@@ -735,16 +792,16 @@ describe('postman-api-onboarding-action composite contract', () => {
         "${{ inputs.spec-url == '' && inputs.spec-files-json || '' }}"
       );
       // Sibling pins stay on the current immutable tags.
-      expect(bootstrapStep?.uses).toBe('postman-cs/postman-bootstrap-action@v2.21.10');
+      expect(bootstrapStep?.uses).toBe('postman-cs/postman-bootstrap-action@v2.23.6');
       expect(
         manifest.runs.steps.find((step) => step.id === 'repo_sync')?.uses
-      ).toBe('postman-cs/postman-repo-sync-action@v2.10.9');
+      ).toBe('postman-cs/postman-repo-sync-action@v3.0.3');
       expect(
         manifest.runs.steps.find((step) => step.id === 'smoke_flow')?.uses
-      ).toBe('postman-cs/postman-smoke-flow-action@v3.7.4');
+      ).toBe('postman-cs/postman-smoke-flow-action@v3.8.2');
       expect(
         manifest.runs.steps.find((step) => step.id === 'insights_onboarding')?.uses
-      ).toBe('postman-cs/postman-insights-onboarding-action@v2.5.2');
+      ).toBe('postman-cs/postman-insights-onboarding-action@v2.5.5');
     });
 
     it('surfaces final outputs from phase steps', () => {

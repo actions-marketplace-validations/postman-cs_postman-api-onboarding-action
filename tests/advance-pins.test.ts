@@ -29,6 +29,10 @@ const advanceWorkflow = readFileSync(
 ).replace(/\r\n/g, '\n');
 const actionManifest = readFileSync(join(repoRoot, 'action.yml'), 'utf8');
 const contractTests = readFileSync(join(repoRoot, 'tests/contract.test.ts'), 'utf8');
+const releasePolicy = readFileSync(join(repoRoot, 'RELEASE_POLICY.md'), 'utf8').replace(
+  /\r\n/g,
+  '\n'
+);
 const selectorSource = readFileSync(join(repoRoot, 'scripts/advance-pins.mjs'), 'utf8');
 
 const oldCommit = 'a'.repeat(40);
@@ -471,10 +475,12 @@ describe('advance-pins workflow', () => {
     expect(readMint).not.toContain('permission-contents: write');
     expect(readMint).not.toContain('permission-pull-requests:');
     expect(readMint).not.toContain('permission-actions:');
+    expect(readMint).not.toContain('permission-workflows:');
     expect(writeMint).toContain('repositories: postman-api-onboarding-action');
     expect(writeMint).toContain('permission-contents: write');
     expect(writeMint).toContain('permission-pull-requests: write');
     expect(writeMint).toContain('permission-actions: write');
+    expect(writeMint).toContain('permission-workflows: write');
     expect(writeMint).toContain("if: steps.advance.outputs.changed == 'true'");
 
     expect(advanceWorkflow).toContain('token: ${{ github.token }}');
@@ -492,7 +498,7 @@ describe('advance-pins workflow', () => {
     const validate = advanceWorkflow.indexOf('node scripts/check-sibling-pins.mjs');
     const promotionCheck = advanceWorkflow.indexOf('node scripts/advance-pins.mjs --check');
     const fullTests = advanceWorkflow.indexOf('npm test');
-    const branchPush = advanceWorkflow.indexOf('git push origin "HEAD:refs/heads/${BRANCH}"');
+    const branchPush = advanceWorkflow.indexOf('git push --force origin "HEAD:refs/heads/${BRANCH}"');
     const prCreate = advanceWorkflow.indexOf('gh pr create');
     expect(validate).toBeGreaterThan(-1);
     expect(promotionCheck).toBeGreaterThan(-1);
@@ -537,10 +543,13 @@ describe('advance-pins workflow', () => {
     }
   });
 
-  it('always lands a pin advance through a branch push plus pull request', () => {
-    expect(advanceWorkflow).toContain('BRANCH="chore/advance-sibling-pins-');
-    expect(advanceWorkflow).toContain('git push origin "HEAD:refs/heads/${BRANCH}"');
-    expect(advanceWorkflow).toContain('gh pr create');
+  it('always lands a pin advance through one reused branch and pull request', () => {
+    // A fixed branch, force-updated each run, keeps exactly one current pin PR.
+    expect(advanceWorkflow).toContain('BRANCH="chore/advance-sibling-pins"');
+    expect(advanceWorkflow).toContain('git push --force origin "HEAD:refs/heads/${BRANCH}"');
+    const lookup = advanceWorkflow.indexOf('gh pr list --head "$BRANCH" --state open');
+    expect(lookup).toBeGreaterThan(-1);
+    expect(lookup).toBeLessThan(advanceWorkflow.indexOf('gh pr create'));
     expect(advanceWorkflow).toContain('--base main');
     expect(advanceWorkflow).toContain('gh workflow run ci.yml');
     // No conditional gate can route the advance around the pull request.
@@ -574,5 +583,20 @@ describe('advance-pins workflow', () => {
     expect(jobPermissions).not.toContain('pull-requests: write');
     expect(jobPermissions).not.toContain('actions: write');
     expect(advanceWorkflow).not.toContain('APP_TOKEN:');
+  });
+
+  it('documents the branch-push and pull-request-only release path', () => {
+    const automaticPinAdvance = releasePolicy.match(
+      /### Automatic pin advance\n\n(?<section>[\s\S]*?)\n### Composite release rule/
+    )?.groups?.section;
+    const normalizedPolicy = automaticPinAdvance?.replace(/\s+/g, ' ').trim();
+    expect(normalizedPolicy).toBeDefined();
+    expect(normalizedPolicy).toContain('promoted rolling major alias');
+    expect(normalizedPolicy).toContain('release-manifest.json');
+    expect(normalizedPolicy).toContain('pushes only a topic branch');
+    expect(normalizedPolicy).toContain('opens a pull request');
+    expect(normalizedPolicy).toContain('never writes `main` directly');
+    expect(normalizedPolicy).toContain('Majors never advance automatically');
+    expect(normalizedPolicy).not.toMatch(/HEAD:main/);
   });
 });
